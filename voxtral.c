@@ -13,6 +13,9 @@
 #ifdef USE_METAL
 #include "voxtral_metal.h"
 #endif
+#ifdef USE_VULKAN
+#include "voxtral_vulkan.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -247,6 +250,54 @@ vox_ctx_t *vox_load(const char *model_dir) {
         if (vox_verbose >= 1)
             fprintf(stderr, "Metal GPU: %.1f MB\n",
                     vox_metal_memory_used() / (1024.0 * 1024.0));
+    }
+#endif
+
+#ifdef USE_VULKAN
+    /* Pre-warm Vulkan bf16->f32 weight cache */
+    if (vox_vulkan_available()) {
+        ctx->kv_cache_fp16 = 0; // Vulkan backend doesn't support fp16 KV cache yet
+        if (vox_verbose >= 2)
+            fprintf(stderr, "Pre-warming Vulkan weight cache...\n");
+
+        for (int i = 0; i < VOX_ENC_LAYERS; i++) {
+            vox_enc_layer_t *l = &ctx->encoder.layers[i];
+            size_t enc_attn = (size_t)(VOX_ENC_HEADS * VOX_ENC_HEAD_DIM) * VOX_ENC_DIM;
+            size_t enc_wo   = (size_t)VOX_ENC_DIM * (VOX_ENC_HEADS * VOX_ENC_HEAD_DIM);
+            size_t enc_ffn1 = (size_t)VOX_ENC_HIDDEN * VOX_ENC_DIM;
+            size_t enc_ffn2 = (size_t)VOX_ENC_DIM * VOX_ENC_HIDDEN;
+            vox_vulkan_warmup_bf16(l->wq_weight_bf16, enc_attn);
+            vox_vulkan_warmup_bf16(l->wk_weight_bf16, enc_attn);
+            vox_vulkan_warmup_bf16(l->wv_weight_bf16, enc_attn);
+            vox_vulkan_warmup_bf16(l->w1_weight_bf16, enc_ffn1);
+            vox_vulkan_warmup_bf16(l->w3_weight_bf16, enc_ffn1);
+            vox_vulkan_warmup_bf16(l->wo_weight_bf16, enc_wo);
+            vox_vulkan_warmup_bf16(l->w2_weight_bf16, enc_ffn2);
+        }
+
+        vox_vulkan_warmup_bf16(ctx->adapter.linear0_weight_bf16,
+                              (size_t)VOX_DEC_DIM * (VOX_ENC_DIM * VOX_DOWNSAMPLE));
+        vox_vulkan_warmup_bf16(ctx->adapter.linear1_weight_bf16,
+                              (size_t)VOX_DEC_DIM * VOX_DEC_DIM);
+
+        for (int i = 0; i < VOX_DEC_LAYERS; i++) {
+            vox_dec_layer_t *l = &ctx->decoder.layers[i];
+            size_t dec_q  = (size_t)(VOX_DEC_HEADS * VOX_DEC_HEAD_DIM) * VOX_DEC_DIM;
+            size_t dec_kv = (size_t)(VOX_DEC_KV_HEADS * VOX_DEC_HEAD_DIM) * VOX_DEC_DIM;
+            size_t dec_wo = (size_t)VOX_DEC_DIM * (VOX_DEC_HEADS * VOX_DEC_HEAD_DIM);
+            size_t dec_f1 = (size_t)VOX_DEC_HIDDEN * VOX_DEC_DIM;
+            size_t dec_f2 = (size_t)VOX_DEC_DIM * VOX_DEC_HIDDEN;
+            vox_vulkan_warmup_bf16(l->wq_weight_bf16, dec_q);
+            vox_vulkan_warmup_bf16(l->wk_weight_bf16, dec_kv);
+            vox_vulkan_warmup_bf16(l->wv_weight_bf16, dec_kv);
+            vox_vulkan_warmup_bf16(l->wo_weight_bf16, dec_wo);
+            vox_vulkan_warmup_bf16(l->w1_weight_bf16, dec_f1);
+            vox_vulkan_warmup_bf16(l->w2_weight_bf16, dec_f2);
+            vox_vulkan_warmup_bf16(l->w3_weight_bf16, dec_f1);
+        }
+
+        vox_vulkan_warmup_bf16(ctx->decoder.tok_embeddings_bf16,
+                              (size_t)VOX_VOCAB_SIZE * VOX_DEC_DIM);
     }
 #endif
 
