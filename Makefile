@@ -59,6 +59,31 @@ blas: clean $(TARGET)
 	@echo "Built with BLAS backend"
 
 # =============================================================================
+# =============================================================================
+# Backend: vulkan
+# =============================================================================
+vulkan: CFLAGS = $(CFLAGS_BASE) -DUSE_VULKAN
+vulkan: LDFLAGS += -lvulkan
+vulkan: clean vulkan-build
+	@echo ""
+	@echo "Built with Vulkan backend"
+
+vulkan-build: $(SRCS:.c=.vulkan.o) voxtral_vulkan.o main.vulkan.o
+	$(CC) $(CFLAGS) -DUSE_VULKAN -o $(TARGET) $^ $(LDFLAGS)
+
+%.vulkan.o: %.c voxtral.h voxtral_kernels.h voxtral_vulkan.h
+	$(CC) $(CFLAGS) -DUSE_VULKAN -c -o $@ $<
+
+voxtral_vulkan_sgemm.spv: voxtral_vulkan_sgemm.comp
+	glslangValidator -V $< -o $@
+
+voxtral_vulkan_shaders.h: voxtral_vulkan_sgemm.spv
+	xxd -i $< > $@
+
+voxtral_vulkan.o: voxtral_vulkan.c voxtral_vulkan.h voxtral_vulkan_shaders.h
+	$(CC) $(CFLAGS) -DUSE_VULKAN -c -o $@ $<
+
+# =============================================================================
 # Backend: mps (Apple Silicon Metal GPU)
 # =============================================================================
 ifeq ($(UNAME_S),Darwin)
@@ -126,8 +151,8 @@ test:
 # Utilities
 # =============================================================================
 clean:
-	rm -f $(OBJS) *.mps.o voxtral_metal.o main.o inspect_weights.o $(TARGET) inspect_weights
-	rm -f voxtral_shaders_source.h
+	rm -f $(OBJS) *.mps.o voxtral_metal.o *.vulkan.o voxtral_vulkan.o main.o inspect_weights.o $(TARGET) inspect_weights
+	rm -f voxtral_shaders_source.h voxtral_vulkan_shaders.h voxtral_vulkan_sgemm.spv
 
 info:
 	@echo "Platform: $(UNAME_S) $(UNAME_M)"

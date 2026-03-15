@@ -20,6 +20,10 @@
 #endif
 #endif
 
+#ifdef USE_VULKAN
+#include "voxtral_vulkan.h"
+#endif
+
 /* Minimum matrix size to use GPU */
 #define MIN_GPU_ELEMENTS (512 * 512)
 
@@ -202,6 +206,12 @@ void vox_linear_nobias_bf16(float *y, const float *x, const uint16_t *W_bf16,
         return;
     }
 #endif
+#ifdef USE_VULKAN
+    if (vox_vulkan_available()) {
+        vox_vulkan_sgemm_bf16(seq_len, out_dim, in_dim, x, W_bf16, y);
+        return;
+    }
+#endif
     if (seq_len == 1) {
         bf16_matvec_fused(y, x, W_bf16, NULL, in_dim, out_dim);
         return;
@@ -218,6 +228,19 @@ void vox_linear_bf16(float *y, const float *x, const uint16_t *W_bf16,
 #ifdef USE_METAL
     if (vox_metal_available()) {
         vox_metal_sgemm_bf16(seq_len, out_dim, in_dim, x, W_bf16, y);
+        if (b != NULL) {
+            for (int s = 0; s < seq_len; s++) {
+                for (int o = 0; o < out_dim; o++) {
+                    y[s * out_dim + o] += b[o];
+                }
+            }
+        }
+        return;
+    }
+#endif
+#ifdef USE_VULKAN
+    if (vox_vulkan_available()) {
+        vox_vulkan_sgemm_bf16(seq_len, out_dim, in_dim, x, W_bf16, y);
         if (b != NULL) {
             for (int s = 0; s < seq_len; s++) {
                 for (int o = 0; o < out_dim; o++) {
@@ -249,6 +272,12 @@ void vox_matmul_t_bf16(float *C, const float *A, const uint16_t *B_bf16,
 #ifdef USE_METAL
     if (vox_metal_available()) {
         vox_metal_sgemm_bf16(M, N, K, A, B_bf16, C);
+        return;
+    }
+#endif
+#ifdef USE_VULKAN
+    if (vox_vulkan_available()) {
+        vox_vulkan_sgemm_bf16(M, N, K, A, B_bf16, C);
         return;
     }
 #endif
@@ -319,6 +348,7 @@ void vox_causal_conv1d(float *out, const float *in, const float *weight, const f
     }
 
     /* out = weight × im2col: [channels_out, K] × [K, out_length] → [channels_out, out_length] */
+#ifdef USE_BLAS
     cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
                 channels_out, out_length, K,
                 1.0f,
@@ -326,6 +356,17 @@ void vox_causal_conv1d(float *out, const float *in, const float *weight, const f
                 im2col, out_length,
                 0.0f,
                 out, out_length);
+#else
+    for (int m = 0; m < channels_out; m++) {
+        for (int n = 0; n < out_length; n++) {
+            float sum = 0.0f;
+            for (int k = 0; k < K; k++) {
+                sum += weight[m * K + k] * im2col[k * out_length + n];
+            }
+            out[m * out_length + n] = sum;
+        }
+    }
+#endif
     free(im2col);
 
     /* Add bias */
